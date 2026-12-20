@@ -108,6 +108,13 @@ function createNeonSql(): Promise<Sql> {
 }
 
 async function createPgliteSql(): Promise<Sql> {
+  // Vercel lambdas do not ship pglite.data, and an embedded DB would not
+  // survive the next cold start anyway. Fail closed instead of the ENOENT.
+  if (process.env.VERCEL === "1") {
+    throw new Error(
+      "This site has no database. Set DATABASE_URL or POSTGRES_URL on Vercel, then redeploy.",
+    );
+  }
   // Embedded Postgres, imported on demand so it never loads on the Neon path.
   // One in-memory instance per process, shared across HMR module instances, so
   // data survives source edits (it resets on dev-server restart).
@@ -231,7 +238,7 @@ export function ensureDbReady(): Promise<void> {
 const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
-if (typeof window === "undefined" && dbSource === "pglite") {
+if (typeof window === "undefined" && dbSource === "pglite" && process.env.VERCEL !== "1") {
   globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
     globalBoot.__pgBootstrapPromise__ = undefined;
     console.error("[db] PGLite bootstrap failed:", err);
