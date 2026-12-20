@@ -10,6 +10,8 @@ dist
 *.local
 .node_modules.lock
 .DS_Store
+.project_id
+screenshots/
 
 # Real ledgers. The public sample is in public/.
 artifacts/

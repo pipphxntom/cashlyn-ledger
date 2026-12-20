@@ -1,15 +1,17 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { ClientColumn } from "@/components/cashlyn/clients";
 import { MapStep } from "@/components/cashlyn/map-step";
+import { OperatorDesk } from "@/components/cashlyn/desk";
 import { Readout } from "@/components/cashlyn/readout";
 import { Report } from "@/components/cashlyn/report";
 import { parseCsv } from "@/lib/ledger/csv";
 import { rememberFunnel } from "@/lib/ledger/funnel";
 import {
-  assembleRead,
   findHeaderIndex,
   headerSignature,
   mapFromLabels,
+  publicHeadline,
   refuseWrongFile,
   suggestColumns,
   type BlockedRead,
@@ -17,14 +19,42 @@ import {
   type LocalRead,
 } from "@/lib/ledger/ingest";
 import type { LogicalField } from "@/lib/ledger/mapping";
-import { SAMPLE_BOOK, acceptUpload } from "@/lib/ledger/preview-public";
-import { chooseTable } from "@/lib/ledger/read-book";
+import { paidRead } from "@/lib/ledger/paid-read";
+import { SAMPLE_BOOK, acceptUpload, type PublicBook } from "@/lib/ledger/preview-public";
+import { chooseTable } from "@/lib/ledger/sheets";
+import { currentAccount, requestPlan, signOutSeat } from "@/lib/ledger/phone-auth";
+import { seatIsOpen, maskPhone, type Seat } from "@/lib/ledger/phone";
 
 export const Route = createFileRoute("/")({
   component: Home,
 });
 
 const TEMPLATE = "cashlyn-map:";
+
+function lockedBook(input: {
+  clientName: string;
+  asOf: string;
+  terms: number;
+  trappedCr: number;
+  pctOfAr: number;
+}): PublicBook {
+  const zero = { amount_inr_cr: 0, pct: 0 };
+  return {
+    clientName: input.clientName,
+    asOf: input.asOf,
+    erpType: "excel",
+    standardTermsDays: input.terms,
+    trappedCr: input.trappedCr,
+    pctOfAr: input.pctOfAr,
+    daysOfWc: 0,
+    byCause: { process: zero, power: zero, terms: zero, distress: zero, unknown: zero },
+    byEntity: [],
+    topSubcauses: [],
+    cashMap: { d30: 0, d60: 0, d90: 0 },
+    quickWins: [],
+    notes: [],
+  };
+}
 
 function todayIso(): string {
   const now = new Date();
@@ -54,6 +84,13 @@ function Home() {
   const [filter, setFilter] = useState<{ bucket?: BucketName; party?: string } | null>(null);
   const [previous, setPrevious] = useState<string[]>([]);
   const [sample, setSample] = useState(true);
+  const [seat, setSeat] = useState<Seat | null | "loading">("loading");
+
+  useEffect(() => {
+    currentAccount()
+      .then((row) => setSeat(row))
+      .catch(() => setSeat(null));
+  }, []);
 
   const headers = table?.[headerIndex] ?? [];
 
@@ -126,8 +163,8 @@ function Home() {
     setName("Sample Traders");
   }
 
-  function confirm() {
-    if (!table) return;
+  async function confirm() {
+    if (!table || seat === "loading" || seat === null) return;
     rememberFunnel("mapping_confirmed");
     try {
       localStorage.setItem(TEMPLATE + headerSignature(headers), JSON.stringify(labels));
@@ -135,36 +172,75 @@ function Home() {
       // The map still applies for this read.
     }
     const revenueInr = Number(revenue.replace(/,/g, ""));
-    let result: LocalRead | BlockedRead;
+    const map = mapFromLabels(headers, labels);
+    let head: ReturnType<typeof publicHeadline>;
     try {
-      result = assembleRead({
-        table,
-        headerIndex,
-        map: mapFromLabels(headers, labels),
-        clientName: name || fileName || "Your company",
-        asOf,
-        standardTermsDays: terms,
-        topAccounts: tops.split(/[\n,]/).map((part) => part.trim()).filter(Boolean),
-        revenueInr: Number.isFinite(revenueInr) && revenueInr > 0 ? revenueInr : null,
-        periodDays: Number(periodDays) || 365,
-      });
+      head = publicHeadline({ table, headerIndex, map, asOf });
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not read that file.");
       return;
     }
-    if (!result.ok) {
+    if (!head.ok) {
       rememberFunnel("reconciliation_blocked");
-      setBlocked(result);
+      setBlocked(head);
       setRead(null);
       return;
     }
-    if (result.reconcile.status === "matched") rememberFunnel("reconciliation_passed");
+    if (head.reconcile.status === "matched") rememberFunnel("reconciliation_passed");
     rememberFunnel("headline_viewed");
-    setPrevious(read ? [...new Set(read.rows.filter((row) => row.overdue).map((row) => row.partyKey))] : previous);
-    setRead(result);
-    setBlocked(null);
-    setFilter(null);
-    window.setTimeout(() => document.getElementById("sheet")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+    const planOpen = seatIsOpen(seat.plan);
+    if (!planOpen) {
+      setPrevious([]);
+      setRead({
+        ok: true,
+        book: lockedBook({
+          clientName: name || fileName || "Your company",
+          asOf,
+          terms,
+          trappedCr: head.trappedCr,
+          pctOfAr: head.pctOfAr,
+        }),
+        reconcile: head.reconcile,
+        rows: [],
+        buckets: [],
+        parties: [],
+        dso: null,
+        blindSpots: [],
+        warnings: head.warnings,
+      });
+      setBlocked(null);
+      setFilter(null);
+      window.setTimeout(() => document.getElementById("sheet")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+      return;
+    }
+    try {
+      const full = await paidRead({
+        data: {
+          table,
+          headerIndex,
+          map,
+          clientName: name || fileName || "Your company",
+          asOf,
+          standardTermsDays: terms,
+          topAccounts: tops.split(/[\n,]/).map((part) => part.trim()).filter(Boolean),
+          revenueInr: Number.isFinite(revenueInr) && revenueInr > 0 ? revenueInr : null,
+          periodDays: Number(periodDays) || 365,
+        },
+      });
+      if (!full.ok) {
+        rememberFunnel("reconciliation_blocked");
+        setBlocked(full);
+        setRead(null);
+        return;
+      }
+      setPrevious(read ? [...new Set(read.rows.filter((row) => row.overdue).map((row) => row.partyKey))] : previous);
+      setRead(full);
+      setBlocked(null);
+      setFilter(null);
+      window.setTimeout(() => document.getElementById("sheet")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not open the paid read.");
+    }
   }
 
   function forget() {
@@ -181,6 +257,16 @@ function Home() {
     read === null
       ? []
       : read.parties.filter((party) => previous.includes(party.key) && previous.length > 0).map((party) => party.name);
+  const paid = seat !== "loading" && seat !== null && seatIsOpen(seat.plan);
+
+  if (seat === "loading") {
+    return (
+      <main className="grid min-h-screen place-items-center bg-ink text-stone">
+        <p>Opening your seat…</p>
+      </main>
+    );
+  }
+  if (!seat) return <Navigate to="/login" />;
 
   return (
     <div className="relative min-h-screen bg-ink text-cream">
@@ -190,9 +276,22 @@ function Home() {
           <img src="/cashlyn-mark.png" alt="" width={40} height={40} className="h-10 w-10" />
           <span className="text-base font-medium tracking-tight">Cashlyn</span>
         </a>
-        <a href="#read" className="rounded-full bg-cream px-4 py-2.5 text-sm font-medium text-ink hover:bg-white">
-          Read a book
-        </a>
+        <div className="flex items-center gap-3">
+          <a href="#read" className="rounded-full bg-cream px-4 py-2.5 text-sm font-medium text-ink hover:bg-white">
+            Read a book
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              void signOutSeat().then(() => {
+                window.location.href = "/login";
+              });
+            }}
+            className="text-sm text-stone"
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       <main id="top" className="relative mx-auto max-w-5xl px-5 pb-24 sm:px-8">
@@ -201,9 +300,16 @@ function Home() {
           <h1 className="display mx-auto mt-5 text-cream">
             See the cash <em className="font-serif font-normal italic">trapped</em> in the aging
           </h1>
-          <p className="lede mx-auto mt-6 max-w-xl">
-            The file stays on this machine. You confirm the columns. The total has to match before a number is shown.
+          <p className="mt-2 text-sm text-stone">
+            {seat.name} · {maskPhone(seat.phone)} · {paid ? "Paid seat. The full read is open." : "Free seat. The number is open. The rest is not."}
           </p>
+          {seat.owner ? (
+            <OperatorDesk
+              onMarked={(phone, plan) => {
+                if (phone === seat.phone) setSeat({ ...seat, plan });
+              }}
+            />
+          ) : null}
         </section>
 
         <section id="read" className="no-print card mx-auto mt-12 max-w-xl px-5 py-6 sm:px-8 sm:py-8">
@@ -302,7 +408,7 @@ function Home() {
         ) : null}
 
         <div id="sheet">
-          {read ? (
+          {read && paid ? (
             <Readout
               read={read}
               filter={filter}
@@ -317,11 +423,23 @@ function Home() {
           ) : null}
           <section className="mt-16 sm:mt-20">
             {read ? (
-              <Report book={read.book} kicker={read.reconcile.status === "matched" ? "Tied to the file" : "Not tied to a grand total"} onBook={() => rememberFunnel("call_booked")} />
+              <Report
+                book={read.book}
+                kicker={paid ? (read.reconcile.status === "matched" ? "Tied to the file" : "Not tied to a grand total") : "Your book, locked"}
+                open={paid}
+                onBook={() => {
+                  rememberFunnel("call_booked");
+                  void requestPlan();
+                }}
+              />
             ) : !table && !blocked ? (
-              <Report book={SAMPLE_BOOK} kicker="A sample book" onBook={() => rememberFunnel("call_booked")} />
+              <Report book={SAMPLE_BOOK} kicker="A sample book" open={paid} onBook={() => rememberFunnel("call_booked")} />
             ) : null}
           </section>
+        </div>
+
+        <div className="mt-20 sm:mt-24">
+          <ClientColumn />
         </div>
 
         <section className="no-print mx-auto mt-20 grid max-w-3xl gap-10 sm:grid-cols-3">

@@ -4,16 +4,17 @@ import { parseCsv } from "./csv.ts";
 import { parseDate } from "./dates.ts";
 import { LedgerError } from "./errors.ts";
 import {
-  assembleRead,
   bucketOf,
   dsoDays,
   excelSafe,
   findHeaderIndex,
   mapFromLabels,
   partyKey,
+  publicHeadline,
   refuseWrongFile,
   suggestColumns,
 } from "./ingest.ts";
+import { assembleRead } from "./assemble.ts";
 import { parseAmountToMinor } from "./money.ts";
 
 const TALLY = [

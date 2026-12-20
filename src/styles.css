@@ -93,6 +93,78 @@
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 
+.flash-stage {
+  isolation: isolate;
+}
+
+.flash-bar {
+  transform: scaleX(0);
+  transform-origin: left center;
+  animation: flash-draw 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.flash-scan {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  width: 32%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(228, 176, 74, 0.16), transparent);
+  animation: flash-sweep 3.2s linear infinite;
+}
+
+.flash-block {
+  opacity: 0.28;
+  animation: flash-hold 3.2s ease-in-out infinite;
+}
+
+@keyframes flash-draw {
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes flash-sweep {
+  0% {
+    transform: translateX(-130%);
+  }
+  100% {
+    transform: translateX(420%);
+  }
+}
+
+@keyframes flash-hold {
+  0%,
+  100% {
+    opacity: 0.22;
+  }
+  45% {
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flash-bar,
+  .flash-scan,
+  .flash-block {
+    animation: none;
+  }
+
+  .flash-bar {
+    transform: none;
+  }
+
+  .flash-scan {
+    display: none;
+  }
+
+  .flash-block {
+    opacity: 0.45;
+  }
+}
+
 .watermark {
   background-image: repeating-linear-gradient(
     -28deg,

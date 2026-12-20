@@ -1,4 +1,5 @@
-import type { CauseName, PublicBook } from "@/lib/ledger/preview-public";
+import { useEffect, useRef, useState } from "react";
+import { veilBlurPx, veilProgress, type CauseName, type PublicBook } from "@/lib/ledger/preview-public";
 
 const CAUSE: Record<CauseName, string> = {
   process: "Process",
@@ -61,15 +62,25 @@ function place(entity: { gstin: string; branch: string }): string {
   return entity.branch || entity.gstin || "Unassigned";
 }
 
-export function Offer({ company, onBook }: { company: string; onBook?: () => void }) {
+export function Offer({ company, onBook, paid }: { company: string; onBook?: () => void; paid?: boolean }) {
   return (
     <div className="card mx-auto max-w-xl px-6 py-7 sm:px-8">
       <p className="eyebrow">If you want it argued</p>
       <h3 className="mt-3 text-2xl tracking-tight text-cream sm:text-3xl">
-        The read is above. <em className="font-serif font-normal italic">The room is the call.</em>
+        {paid ? (
+          <>
+            This seat is paid. <em className="font-serif font-normal italic">The read is open.</em>
+          </>
+        ) : (
+          <>
+            The number is free. <em className="font-serif font-normal italic">The rest is the seat.</em>
+          </>
+        )}
       </h3>
       <p className="mt-4 text-base leading-relaxed text-cream-dim">
-        Take this split into a CFO meeting, or have it turned into the Monday list. That part is the diagnostic.
+        {paid
+          ? "The split, the rows, and the Monday list are on this account. A call is only if you want it argued."
+          : "A free seat stops here. A paid seat keeps the split, the rows, and what to do on Monday."}
       </p>
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         <a
@@ -81,6 +92,7 @@ export function Offer({ company, onBook }: { company: string; onBook?: () => voi
         </a>
         <a
           href={mail("buy", company)}
+          onClick={() => onBook?.()}
           className="rounded-full border border-line-strong px-5 py-3.5 text-center text-base text-cream hover:border-gold"
         >
           Buy the diagnostic
@@ -91,9 +103,43 @@ export function Offer({ company, onBook }: { company: string; onBook?: () => voi
   );
 }
 
-export function Report({ book, kicker, onBook }: { book: PublicBook; kicker: string; onBook?: () => void }) {
+export function Report({
+  book,
+  kicker,
+  onBook,
+  open = true,
+}: {
+  book: PublicBook;
+  kicker: string;
+  onBook?: () => void;
+  open?: boolean;
+}) {
   const pct = Math.round(book.pctOfAr * 100);
   const lead = leadOf(book);
+  const veilRef = useRef<HTMLDivElement>(null);
+  const [progress, setProgress] = useState(0);
+  const [reduced, setReduced] = useState(false);
+
+  useEffect(() => {
+    if (open) return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const apply = () => setReduced(media.matches);
+    apply();
+    media.addEventListener("change", apply);
+    const onScroll = () => {
+      const node = veilRef.current;
+      if (!node) return;
+      setProgress(veilProgress(node.getBoundingClientRect().top, window.innerHeight));
+    };
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      media.removeEventListener("change", apply);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [open]);
+
+  const blur = veilBlurPx(progress, reduced);
 
   return (
     <article id="book" className="mx-auto w-full max-w-3xl">
@@ -101,12 +147,48 @@ export function Report({ book, kicker, onBook }: { book: PublicBook; kicker: str
       <h2 className="mt-4 text-2xl font-medium tracking-tight text-cream sm:text-3xl">{book.clientName}</h2>
       <p className="mt-8 font-mono text-5xl tracking-tight text-cream sm:text-7xl">{cr(book.trappedCr)}</p>
       <p className="mt-4 max-w-xl text-xl leading-snug text-cream">is sitting past the agreed terms.</p>
-      <p className="lede mt-4 max-w-xl">
-        About {pct}% of the open book. Roughly {book.daysOfWc} days of working capital. Read as of {book.asOf}, against a{" "}
-        {book.standardTermsDays}-day credit period. The largest slice is {CAUSE[lead.cause].toLowerCase()},{" "}
-        {cr(lead.amount)}. {CAUSE_LINE[lead.cause]}
-      </p>
+      {open ? (
+        <p className="lede mt-4 max-w-xl">
+          About {pct}% of the open book. Roughly {book.daysOfWc} days of working capital. Read as of {book.asOf}, against a{" "}
+          {book.standardTermsDays}-day credit period. The largest slice is {CAUSE[lead.cause].toLowerCase()},{" "}
+          {cr(lead.amount)}. {CAUSE_LINE[lead.cause]}
+        </p>
+      ) : (
+        <p className="lede mt-4 max-w-xl">
+          About {pct}% of the open book, read as of {book.asOf}. The split, the rows, and what to do on Monday stay on a
+          paid seat.
+        </p>
+      )}
 
+      {open ? <OpenBook book={book} /> : (
+        <div ref={veilRef} className="relative mt-14">
+          <div aria-hidden="true" className="pointer-events-none select-none" style={{ filter: `blur(${blur}px)` }}>
+            <div className="grid gap-4 sm:grid-cols-3">
+              {["30 days", "60 days", "90 days"].map((label) => (
+                <div key={label} className="card px-5 py-5">
+                  <div className="h-7 w-24 rounded-full bg-cream-dim" />
+                  <p className="mt-3 text-sm text-stone">{label}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="relative z-10 mt-8">
+            <Offer company={book.clientName} onBook={onBook} />
+          </div>
+        </div>
+      )}
+      {open ? (
+        <div className="mt-16">
+          <Offer company={book.clientName} onBook={onBook} paid />
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+function OpenBook({ book }: { book: PublicBook }) {
+  return (
+    <>
       <section className="mt-14">
         <p className="eyebrow">Why it is stuck</p>
         <ul className="mt-6 space-y-5">
@@ -193,10 +275,6 @@ export function Report({ book, kicker, onBook }: { book: PublicBook; kicker: str
           </ul>
         </section>
       ) : null}
-
-      <div className="mt-16">
-        <Offer company={book.clientName} onBook={onBook} />
-      </div>
-    </article>
+    </>
   );
 }

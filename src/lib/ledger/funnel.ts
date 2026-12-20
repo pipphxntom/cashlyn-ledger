@@ -20,8 +20,15 @@ export const noteFunnel = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     try {
       const { getSql } = await import("../db.ts");
+      const { hashIp, requestIp } = await import("./guard.ts");
       const sql = await getSql();
-      await sql`insert into ledger_funnel (id, event) values (${crypto.randomUUID()}, ${data.event})`;
+      const ip = await hashIp(await requestIp());
+      const recent = await sql<{ n: number }>`
+        select count(*)::int as n from ledger_funnel
+        where ip_hash = ${ip} and created_at > now() - interval '1 hour'
+      `;
+      if (Number(recent[0]?.n ?? 0) >= 30) return { ok: true as const };
+      await sql`insert into ledger_funnel (id, event, ip_hash) values (${crypto.randomUUID()}, ${data.event}, ${ip})`;
     } catch {
       // Analytics must never block the read.
     }
