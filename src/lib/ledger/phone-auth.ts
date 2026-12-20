@@ -57,10 +57,14 @@ function otpConfigured(): boolean {
   return smsConfigured() || emailConfigured();
 }
 
+function stripQuotes(value: string): string {
+  return value.trim().replace(/^["']|["']$/g, "");
+}
+
 async function sendEmail(to: string, code: string): Promise<void> {
-  const key = process.env.RESEND_API_KEY?.trim();
+  const key = stripQuotes(process.env.RESEND_API_KEY ?? "");
   if (!key) throw new Error("Email is not connected on this site yet.");
-  const from = process.env.RESEND_FROM?.trim() || "Cashlyn <onboarding@resend.dev>";
+  const from = stripQuotes(process.env.RESEND_FROM ?? "") || "Cashlyn <onboarding@resend.dev>";
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
@@ -71,7 +75,17 @@ async function sendEmail(to: string, code: string): Promise<void> {
       text: `Cashlyn: ${code} is your sign-in code. It expires in 10 minutes. Do not share it.`,
     }),
   });
-  if (!response.ok) throw new Error("The email did not send. Check the address and try again.");
+  if (response.ok) return;
+  const body = (await response.json().catch(() => null)) as { message?: string; name?: string } | null;
+  const detail = (body?.message ?? "").slice(0, 240);
+  console.error("[otp] resend rejected", response.status, body?.name ?? "", detail);
+  if (response.status === 401) throw new Error("The email key was rejected. Check RESEND_API_KEY.");
+  if (/only send testing emails/i.test(detail) || /verify a domain/i.test(detail)) {
+    throw new Error(
+      "Resend's test sender only delivers to the inbox that owns the API key. Verify a domain in Resend, then set RESEND_FROM to an address on that domain.",
+    );
+  }
+  throw new Error(detail || "The email did not send. Check the address and try again.");
 }
 
 function owners(): string[] {
