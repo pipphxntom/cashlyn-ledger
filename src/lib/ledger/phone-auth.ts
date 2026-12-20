@@ -49,6 +49,31 @@ function smsConfigured(): boolean {
   return twilio || msg91;
 }
 
+function emailConfigured(): boolean {
+  return Boolean(process.env.RESEND_API_KEY?.trim());
+}
+
+function otpConfigured(): boolean {
+  return smsConfigured() || emailConfigured();
+}
+
+async function sendEmail(to: string, code: string): Promise<void> {
+  const key = process.env.RESEND_API_KEY?.trim();
+  if (!key) throw new Error("Email is not connected on this site yet.");
+  const from = process.env.RESEND_FROM?.trim() || "Cashlyn <onboarding@resend.dev>";
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from,
+      to: [to],
+      subject: "Your Cashlyn sign-in code",
+      text: `Cashlyn: ${code} is your sign-in code. It expires in 10 minutes. Do not share it.`,
+    }),
+  });
+  if (!response.ok) throw new Error("The email did not send. Check the address and try again.");
+}
+
 function owners(): string[] {
   return parseOwnerList(process.env.CASHLYN_OWNER_PHONES);
 }
@@ -174,16 +199,22 @@ export const currentAccount = createServerFn({ method: "POST" }).handler(async (
 });
 
 export const requestOtp = createServerFn({ method: "POST" })
-  .validator((input: { phone: string }) => ({ phone: String(input.phone ?? "") }))
-  .handler(async ({ data }): Promise<{ ok: true; previewCode?: string }> => {
+  .validator((input: { phone: string; email?: string }) => ({
+    phone: String(input.phone ?? ""),
+    email: String(input.email ?? "").trim().toLowerCase(),
+  }))
+  .handler(async ({ data }): Promise<{ ok: true; previewCode?: string; channel?: "email" | "sms" }> => {
     await noStore();
     const phone = normalizePhone(data.phone);
     if (!phone) throw new Error("Use a mobile number. Indian numbers can be 10 digits.");
-    const configured = smsConfigured();
+    const email = data.email;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("That email does not look right.");
+    const configured = otpConfigured();
     const deployed = liveSite();
     if (!configured && !revealCodeInPreview({ smsConfigured: configured, deployed })) {
-      throw new Error("Texting is not connected on this site yet.");
+      throw new Error("Sign-in is not connected on this site yet.");
     }
+    if (emailConfigured() && !email) throw new Error("Add an email so we can send the code.");
     const { getSql } = await import("../db.ts");
     const { hashIp, requestIp } = await import("./guard.ts");
     const sql = await getSql();
@@ -192,7 +223,7 @@ export const requestOtp = createServerFn({ method: "POST" })
       select count(*)::int as n from ledger_otp where created_at > now() - interval '1 hour'
     `;
     if (!globalOtpAllowed(Number(flood[0]?.n ?? 0))) {
-      throw new Error("Texting is paused for a bit. Try again shortly.");
+      throw new Error("Codes are paused for a bit. Try again shortly.");
     }
     const fromIp = await sql<{ n: number }>`
       select count(*)::int as n from ledger_otp
@@ -218,22 +249,33 @@ export const requestOtp = createServerFn({ method: "POST" })
       insert into ledger_otp (id, phone, code_hash, expires_at, ip_hash)
       values (${id}, ${phone}, ${await codeHash(phone, code)}, now() + interval '10 minutes', ${ip})
     `;
-    if (configured) {
+    let channel: "email" | "sms" | undefined;
+    if (emailConfigured() && email) {
+      try {
+        await sendEmail(email, code);
+        channel = "email";
+      } catch (err) {
+        await sql`delete from ledger_otp where id = ${id}`;
+        throw err;
+      }
+    } else if (smsConfigured()) {
       try {
         await sendSms(phone, code);
+        channel = "sms";
       } catch (err) {
         await sql`delete from ledger_otp where id = ${id}`;
         throw err;
       }
     }
-    if (revealCodeInPreview({ smsConfigured: configured, deployed })) return { ok: true, previewCode: code };
-    return { ok: true };
+    if (revealCodeInPreview({ smsConfigured: configured, deployed })) return { ok: true, previewCode: code, channel };
+    return { ok: true, channel };
   });
 
 export const verifyOtp = createServerFn({ method: "POST" })
-  .validator((input: { phone: string; code: string }) => ({
+  .validator((input: { phone: string; code: string; email?: string }) => ({
     phone: String(input.phone ?? ""),
     code: String(input.code ?? "").replace(/\D/g, ""),
+    email: String(input.email ?? "").trim().toLowerCase(),
   }))
   .handler(async ({ data }): Promise<{ status: "in"; seat: Seat } | { status: "new" }> => {
     await noStore();
@@ -267,8 +309,8 @@ export const verifyOtp = createServerFn({ method: "POST" })
     }
     const ticket = crypto.randomUUID().replace(/-/g, "");
     await sql`
-      insert into ledger_signup_tickets (token_hash, phone, expires_at)
-      values (${await sha256(ticket)}, ${phone}, now() + interval '15 minutes')
+      insert into ledger_signup_tickets (token_hash, phone, email, expires_at)
+      values (${await sha256(ticket)}, ${phone}, ${data.email || null}, now() + interval '15 minutes')
     `;
     const { setCookie, getRequestProtocol } = await cookies();
     setCookie(TICKET, ticket, {
@@ -294,18 +336,19 @@ export const finishSignup = createServerFn({ method: "POST" })
     if (!ticket) throw new Error("The code step expired. Start again.");
     const { getSql } = await import("../db.ts");
     const sql = await getSql();
-    const tickets = await sql<{ phone: string }>`
-      select phone from ledger_signup_tickets
+    const tickets = await sql<{ phone: string; email: string | null }>`
+      select phone, email from ledger_signup_tickets
       where token_hash = ${await sha256(ticket)} and expires_at > now()
       limit 1
     `;
     const phone = tickets[0]?.phone;
+    const email = tickets[0]?.email ?? null;
     if (!phone) throw new Error("The code step expired. Start again.");
     const id = crypto.randomUUID();
     try {
       await sql`
-        insert into ledger_accounts (id, phone, name, company, plan, plan_since)
-        values (${id}, ${phone}, ${data.name}, ${data.company}, 'free', now())
+        insert into ledger_accounts (id, phone, name, company, plan, plan_since, email)
+        values (${id}, ${phone}, ${data.name}, ${data.company}, 'free', now(), ${email})
       `;
     } catch (err) {
       if (!duplicate(err)) throw err;

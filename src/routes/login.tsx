@@ -16,6 +16,7 @@ function Login() {
   const [ready, setReady] = useState(false);
   const [step, setStep] = useState<"phone" | "code" | "name">("phone");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
@@ -58,7 +59,7 @@ function Login() {
         await navigate({ to: "/" });
         return;
       }
-      const result = await requestOtp({ data: { phone } });
+      const result = await requestOtp({ data: { phone, email } });
       setPreviewCode(result.previewCode ?? "");
       setWait(45);
       setStep("code");
@@ -76,7 +77,7 @@ function Login() {
     setBusy(true);
     setError("");
     try {
-      const result = await verifyOtp({ data: { phone, code: next } });
+      const result = await verifyOtp({ data: { phone, code: next, email } });
       if (result.status === "in") {
         await navigate({ to: "/" });
         return;
@@ -124,11 +125,11 @@ function Login() {
         </div>
         <p className="eyebrow">Your seat</p>
         <h1 className="mt-3 text-4xl tracking-tight">
-          {step === "name" ? "What should we call you" : step === "code" ? "Enter the code" : "Sign in with your phone"}
+          {step === "name" ? "What should we call you" : step === "code" ? "Enter the code" : "Sign in"}
         </h1>
         <p className="mt-4 text-base leading-relaxed text-stone">
           {step === "phone"
-            ? "New or returning, it is the same door. We text a 6-digit code. A paid seat is remembered on this number."
+            ? "New or returning, it is the same door. We email a 6-digit code. A paid seat is remembered on this number."
             : step === "code"
               ? "It expires in 10 minutes. Six digits, then you are in."
               : "This number is new. The seat starts free. Paying is what opens the full read."}
@@ -136,7 +137,7 @@ function Login() {
 
         {step === "phone" ? (
           <form
-            className="mt-8"
+            className="mt-8 space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
               if (!busy) void send();
@@ -154,14 +155,25 @@ function Login() {
                 className="mt-2 w-full rounded-2xl border border-line bg-ink px-4 py-3 text-lg text-cream outline-none focus:border-gold"
               />
             </label>
-            <p className="mt-3 text-sm text-stone">An Indian mobile can be 10 digits. We add +91.</p>
+            <label className="block">
+              <span className="text-sm text-stone">Email</span>
+              <input
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="you@company.com"
+                className="mt-2 w-full rounded-2xl border border-line bg-ink px-4 py-3 text-lg text-cream outline-none focus:border-gold"
+              />
+            </label>
+            <p className="text-sm text-stone">An Indian mobile can be 10 digits. We add +91. The code goes to the email.</p>
             {error ? <p className="mt-4 text-sm text-gold">{error}</p> : null}
             <button
               type="submit"
               disabled={busy}
               className="mt-6 w-full rounded-full bg-gold px-5 py-3.5 text-base font-medium text-ink hover:bg-gold-2 disabled:opacity-60"
             >
-              {busy ? "Sending…" : "Text me the code"}
+              {busy ? "Sending…" : "Email me the code"}
             </button>
           </form>
         ) : null}
@@ -196,7 +208,7 @@ function Login() {
                 sent by SMS and never shown here.
               </p>
             ) : (
-              <p className="mt-3 text-sm text-stone">Sent to {phone}.</p>
+              <p className="mt-3 text-sm text-stone">Sent to {email || phone}.</p>
             )}
             {error ? <p className="mt-4 text-sm text-gold">{error}</p> : null}
             <button
@@ -212,7 +224,7 @@ function Login() {
               onClick={() => void send()}
               className="mt-4 text-sm text-stone disabled:opacity-60"
             >
-              {wait > 0 ? `Text it again in ${wait}s` : "Text it again"}
+              {wait > 0 ? `Email it again in ${wait}s` : "Email it again"}
             </button>
           </form>
         ) : null}
