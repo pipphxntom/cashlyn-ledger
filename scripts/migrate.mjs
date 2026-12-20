@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import pg from "pg";
 import { pendingMigrations } from "./migration-plan.mjs";
+import { withSupabaseSsl } from "./pg-ssl.mjs";
 
 const databaseUrl =
   process.env.DATABASE_URL?.trim() ||
@@ -43,14 +44,9 @@ async function main() {
     return;
   }
 
-  const supabase = /supabase\.(co|com)/i.test(databaseUrl);
   const pool = new pg.Pool({
-    connectionString: databaseUrl,
+    connectionString: withSupabaseSsl(databaseUrl),
     max: 1,
-    // Supabase's pooler chain is not in Node's trust store. Current `pg`
-    // treats sslmode=require as verify-full, so the build dies with
-    // SELF_SIGNED_CERT_IN_CHAIN. Encrypt, but do not reject that chain.
-    ...(supabase ? { ssl: { rejectUnauthorized: false } } : {}),
   });
   const client = await pool.connect();
   try {
