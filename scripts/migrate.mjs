@@ -43,7 +43,15 @@ async function main() {
     return;
   }
 
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 });
+  const supabase = /supabase\.(co|com)/i.test(databaseUrl);
+  const pool = new pg.Pool({
+    connectionString: databaseUrl,
+    max: 1,
+    // Supabase's pooler chain is not in Node's trust store. Current `pg`
+    // treats sslmode=require as verify-full, so the build dies with
+    // SELF_SIGNED_CERT_IN_CHAIN. Encrypt, but do not reject that chain.
+    ...(supabase ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
   const client = await pool.connect();
   try {
     await client.query(
